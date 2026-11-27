@@ -1,57 +1,31 @@
-# Bandix GUI
+# Bandix Android
 
 [English](README.md) | 简体中文
 
 <img src="assets/icons/bandix-128.png" width="96" height="96" alt="Bandix 图标">
 
-[Bandix](https://github.com/timsaya/bandix) 的桌面客户端，使用 Rust 和 GPUI Kit 构建。连接路由器上的 Bandix 服务后，可以查看网络活动并管理设备策略。
+[Bandix](https://github.com/timsaya/bandix) 的原生 Android 客户端。连接路由器上的 Bandix 服务后，即可在手机或平板上查看 LAN／WAN 流量并管理设备策略。
 
-流量采集、历史存储、限速和配额执行均由 Bandix 服务端完成。安装 GUI 不会安装服务端，也不需要在桌面系统上安装 LuCI。
+## 下载与安装
 
-## 界面预览
+到 [GitHub Releases](https://github.com/Mirer-1352/bandix-gui-android/releases/latest) 下载 `bandix-android-*.apk`。应用支持 Android 8.0 及以上，需要能够访问正在运行的 Bandix 服务。
 
-流量监控
+正式版使用独立的发布签名。如果已经安装过同包名的调试版，请先记下后端地址，再卸载调试版并安装正式版。卸载会清除本机偏好和历史缓存。
 
-![Bandix 流量页面：实时曲线与设备用量](doc/traffic.png)
+## 首次连接
 
-服务连接与偏好设置
+1. 将手机或平板连接到可以访问路由器的网络。
+2. 在路由器的 Bandix 设置中，将服务监听地址设为路由器的局域网地址。
+3. 打开应用的「菜单 → 设置」，填写地址，例如 `http://192.168.1.1:8686`，点击「验证并保存」。
 
-![Bandix 设置页面：服务连接、语言、主题与速度单位](doc/settings.png)
+## 功能
 
-## 安装教程
+- **实时监控**每秒刷新一次，最多显示过去一小时的 LAN／WAN 曲线，实际长度取决于服务端保留的采样。设备可按 IP、实时网速或用量排序，也可同时展开多个设备的历史曲线。
+- **时间线**可按起止时间、设备、小时或天、上传或下载查看用量。堆叠条按时段总量缩放，网格自动调整刻度，点按可查看精确数值。设备选择按所选区间内的总用量降序排列，支持全选。
+- **设备策略**支持全局 WAN 限速、白名单、分时限速和流量配额。上传与下载分别配额需要服务端支持。
 
-### Linux
+路由器上的 Bandix 负责采集流量、保存原始历史及执行策略。安卓端会在本机缓存已查询的历史区间。
 
-安装包支持 `x86_64` 和 `aarch64`，需要 glibc 2.35 或更高版本。
+## 源码与构建
 
-Debian / Ubuntu：
-
-```sh
-sudo apt install ./bandix-gui-0.1.0-linux-x86_64.deb
-```
-
-Fedora / RPM 系统：
-
-```sh
-sudo dnf install ./bandix-gui-0.1.0-linux-x86_64.rpm
-```
-
-使用便携版 AppImage：
-
-```sh
-chmod +x bandix-gui-0.1.0-linux-x86_64.AppImage
-./bandix-gui-0.1.0-linux-x86_64.AppImage
-```
-
-### Windows
-
-下载与设备架构对应的 ZIP（`x86_64` 或 `arm64`），解压后运行 `bandix-gui.exe`。
-
-### macOS
-
-下载与 Mac 架构对应的 DMG（`arm64`、`x86_64` 或 `universal`），打开后将 **Bandix GUI.app** 拖入 Applications。也可以下载包含应用程序的 ZIP。
-
-### 首次连接
-
-1. 在路由器的 LuCI Bandix 设置中，将监听 Host 设为 `0.0.0.0` 或路由器的局域网 IPv4 地址，然后保存并应用。
-2. 打开 Bandix GUI。Linux、macOS 和 Windows 会尝试自动发现路由器（Windows 会读取所有网卡的 IPv4 默认路由并逐个探测，因此同时挂 VPN 也能发现局域网路由器）；如未发现，请在设置中手动填写服务地址，例如 `http://192.168.1.1:8686`。
+Android 项目在 [`android/`](android/)，参见[构建说明](android/README.md#构建)。本项目基于 [Bandix GUI 桌面客户端](https://github.com/timsaya/bandix-gui)。

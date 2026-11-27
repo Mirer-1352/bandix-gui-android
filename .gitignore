@@ -1,2 +1,7 @@
 /target
+/.codex-work/
+*.jks
+*.keystore
+*.p12
+*.dpapi
 .DS_Store

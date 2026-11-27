@@ -1,57 +1,31 @@
-# Bandix GUI
+# Bandix Android
 
 English | [简体中文](README.zh.md)
 
 <img src="assets/icons/bandix-128.png" width="96" height="96" alt="Bandix icon">
 
-A desktop client for [Bandix](https://github.com/timsaya/bandix), built with Rust and GPUI Kit. Connect it to the Bandix service on your router to monitor network activity and manage device policies.
+A native Android client for [Bandix](https://github.com/timsaya/bandix). Connect to the Bandix service on your router to monitor LAN and WAN traffic and manage per-device policies.
 
-Traffic collection, history storage, rate limiting and quota enforcement run on the Bandix server. Installing the GUI does not install the server or require LuCI on the desktop.
+## Install
 
-## Screenshots
+Download the `bandix-android-*.apk` asset from [GitHub Releases](https://github.com/Mirer-1352/bandix-gui-android/releases/latest). The app requires Android 8.0 or later and access to a running Bandix service.
 
-Traffic dashboard
+The official APK uses its own release signature. If you installed a development APK with the same package name, note your server address before uninstalling it. Uninstalling clears local preferences and cached history.
 
-![Bandix traffic dashboard with real-time charts and device usage](doc/traffic.png)
+## Connect
 
-Connection and display settings
+1. Connect your phone or tablet to a network that can reach the router.
+2. In the router's Bandix settings, set the service to listen on its LAN address.
+3. Open **Menu → Settings**, enter the address (for example, `http://192.168.1.1:8686`), and select **Verify and save**.
 
-![Bandix settings with server connection, language, theme and speed units](doc/settings.png)
+## What you can do
 
-## Installation
+- **Live traffic** updates once a second and charts up to one hour of LAN or WAN traffic, depending on the server's retention. Sort devices by IP address, current speed, or usage. Expand each device's history while keeping other charts open.
+- **Timeline** shows hourly or daily upload or download for a selected date range and set of devices. Bars scale with traffic volume, and the grid adjusts to the plotted range and screen width. The device picker sorts by total usage for the selected range.
+- **Policies** include global WAN limits, exemptions, scheduled device limits, and per-device quotas. Support for separate upload and download quotas depends on the server version.
 
-### Linux
+Bandix on the router collects traffic, stores the source history, and enforces policies. The Android app caches previously queried time ranges on the device.
 
-Packages are available for `x86_64` and `aarch64` and require glibc 2.35 or later.
+## Source and build
 
-Debian / Ubuntu:
-
-```sh
-sudo apt install ./bandix-gui-0.1.0-linux-x86_64.deb
-```
-
-Fedora / RPM-based distributions:
-
-```sh
-sudo dnf install ./bandix-gui-0.1.0-linux-x86_64.rpm
-```
-
-For the portable AppImage:
-
-```sh
-chmod +x bandix-gui-0.1.0-linux-x86_64.AppImage
-./bandix-gui-0.1.0-linux-x86_64.AppImage
-```
-
-### Windows
-
-Download the ZIP matching your architecture (`x86_64` or `arm64`), extract it, and run `bandix-gui.exe`.
-
-### macOS
-
-Download the DMG matching your Mac (`arm64`, `x86_64` or `universal`), open it, and drag **Bandix GUI.app** into Applications. A ZIP containing the app is also available.
-
-### First connection
-
-1. In the router's LuCI Bandix settings, set the listening Host to `0.0.0.0` or the router's LAN IPv4 address, then save and apply.
-2. Open Bandix GUI. Linux, macOS and Windows will try to discover the router automatically (on Windows the IPv4 default routes from every interface are probed, so LAN and VPN setups both work). If needed, enter the service address in Settings, for example `http://192.168.1.1:8686`.
+The Android project is in [`android/`](android/). See the [build guide](android/README.md#构建) for the debug and release builds. This project is based on the [upstream Bandix GUI desktop client](https://github.com/timsaya/bandix-gui).
