@@ -20,7 +20,7 @@ The official APK uses its own release signature. If you installed a development 
 
 ## What you can do
 
-- **Live traffic** updates once a second and charts up to one hour of LAN or WAN traffic, depending on the server's retention. Sort devices by IP address, current speed, or usage. Expand each device's history while keeping other charts open.
+- **Live traffic** updates once a second and charts up to one hour of LAN or WAN traffic, depending on the server's retention. Sort devices by IP address, current speed, or usage. Expand multiple per-device upload and download speed charts.
 - **Timeline** shows hourly or daily upload or download for a selected date range and set of devices. Bars scale with traffic volume, and the grid adjusts to the plotted range and screen width. The device picker sorts by total usage for the selected range.
 - **Policies** include global WAN limits, exemptions, scheduled device limits, and per-device quotas. Support for separate upload and download quotas depends on the server version.
 

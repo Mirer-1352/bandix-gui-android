@@ -6,7 +6,6 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.view.View;
 import org.json.JSONArray;
-import org.json.JSONObject;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -20,17 +19,12 @@ final class TrafficChart extends View {
     private List<Point> points;
     private long start;
     private long end;
-    private final boolean speed;
+    private final long window;
+    private final TrafficUnit units;
     private final int ink, grid, downColor, upColor;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    static TrafficChart live(Context context, JSONArray rows, boolean lan, int ink, int grid, int down, int up) {
-        TrafficChart chart = new TrafficChart(context, java.util.Collections.emptyList(), 0, 1, true, ink, grid, down, up);
-        chart.updateLive(rows, lan);
-        return chart;
-    }
-
-    void updateLive(JSONArray rows, boolean lan) {
+    void updateRates(JSONArray rows, boolean lan) {
         List<Point> points = new ArrayList<>();
         int field = lan ? 3 : 5;
         for (int i = 0; i < rows.length(); i++) {
@@ -41,7 +35,7 @@ final class TrafficChart extends View {
         }
         points.sort(Comparator.comparingLong(Point::time));
         end = points.isEmpty() ? 1 : points.get(points.size() - 1).time;
-        start = end - LIVE_WINDOW;
+        start = end - window;
         int first = 0;
         while (first < points.size() && points.get(first).time < start) first++;
         this.points = points.subList(first, points.size());
@@ -52,33 +46,16 @@ final class TrafficChart extends View {
         return points.isEmpty() ? 0 : points.get(points.size() - 1).time - points.get(0).time;
     }
 
-    static TrafficChart history(Context context, JSONArray rows, boolean lan, long start, long end,
-                                int ink, int grid, int down, int up) {
-        List<Point> points = new ArrayList<>();
-        String prefix = lan ? "l_" : "w_";
-        for (int i = 0; i < rows.length(); i++) {
-            JSONObject row = rows.optJSONObject(i);
-            if (row == null) continue;
-            long time = row.optLong("start", row.optLong("ts_ms", row.optLong("end")));
-            if (time > 0) points.add(new Point(Math.max(start, Math.min(end, time)),
-                    row.optLong(prefix + "rx_b"), row.optLong(prefix + "tx_b")));
-        }
-        points.sort(Comparator.comparingLong(Point::time));
-        return new TrafficChart(context, points, start, end, false, ink, grid, down, up);
-    }
-
-    private TrafficChart(Context context, List<Point> points, long start, long end, boolean speed,
-                         int ink, int grid, int downColor, int upColor) {
+    TrafficChart(Context context, long window, int ink, int grid, int downColor, int upColor, TrafficUnit units) {
         super(context);
-        this.points = points;
-        this.start = start;
-        this.end = Math.max(start + 1, end);
-        this.speed = speed;
+        this.points = java.util.Collections.emptyList();
+        this.window = window;
+        this.units = units;
         this.ink = ink;
         this.grid = grid;
         this.downColor = downColor;
         this.upColor = upColor;
-        setContentDescription(speed ? "实时下载与上传曲线" : "历史下载与上传用量曲线");
+        setContentDescription("下载与上传速率曲线");
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -94,7 +71,7 @@ final class TrafficChart extends View {
 
         long max = 1;
         for (Point point : points) max = Math.max(max, Math.max(point.down, point.up));
-        String peak = MainActivity.bytes(max) + (speed ? "/s" : "");
+        String peak = units.rate(max);
         float left = Math.max(46 * scale, paint.measureText(peak) + 7 * scale);
         float right = getWidth() - 3 * scale;
         float top = 12 * scale;
@@ -107,12 +84,11 @@ final class TrafficChart extends View {
             paint.setStrokeWidth(scale);
             canvas.drawLine(left, y, right, y, paint);
             paint.setColor(ink);
-            String value = MainActivity.bytes(Math.round(max * (1 - i / 2.0))) + (speed ? "/s" : "");
+            String value = units.rate(Math.round(max * (1 - i / 2.0)));
             canvas.drawText(value, 0, y + 3 * scale, paint);
         }
 
-        DateTimeFormatter axis = DateTimeFormatter.ofPattern(!speed && end - start > 86_400_000L ? "MM-dd" : "HH:mm")
-                .withZone(ZoneId.systemDefault());
+        DateTimeFormatter axis = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault());
         for (int i = 0; i <= 2; i++) {
             long time = start + (end - start) * i / 2;
             String label = axis.format(Instant.ofEpochMilli(time));

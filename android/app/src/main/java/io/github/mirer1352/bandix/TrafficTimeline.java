@@ -211,7 +211,8 @@ final class TrafficTimeline {
         edit.apply();
     }
 
-    void render(LinearLayout body, boolean lan, boolean dark, int ink, int muted, int grid) {
+    void render(LinearLayout body, boolean lan, boolean dark, int ink, int muted, int grid,
+                TrafficUnit units, TimelineScale scale) {
         LinearLayout controls = activity.card(body);
         activity.text(controls, RANGE_FORMAT.format(Instant.ofEpochMilli(start)) + "  至  "
                 + RANGE_FORMAT.format(Instant.ofEpochMilli(end)), 14, ink);
@@ -238,8 +239,9 @@ final class TrafficTimeline {
         }
         long cached = series.stream().filter(Series::cached).count();
         if (cached != 0) activity.detail(graph, cached + " 台设备使用上次查询的缓存");
-        activity.detail(graph, step == TimelineHistory.DAY ? "按 UTC 日分组 · 点按任一数据条查看明细" : "点按任一数据条查看明细");
-        new TimelineBars(activity, series, start, end, step, lan, upload, dark, muted, grid).attach(graph);
+        activity.detail(graph, (step == TimelineHistory.DAY ? "UTC 日分组 · " : "")
+                + "对数刻度 · 单设备不足 1 MiB 省略");
+        new TimelineBars(activity, series, start, end, step, lan, upload, dark, muted, grid, units, scale).attach(graph);
     }
 
     private void addAction(LinearLayout row, String label, Runnable action) {
@@ -312,7 +314,7 @@ final class TrafficTimeline {
         for (int i = 0; i < options.size(); i++) {
             String mac = options.get(i);
             labels[i] = catalog.get(mac) + "\n" + mac
-                    + (ranking == null ? "" : "  ·  " + MainActivity.bytes(usage.getOrDefault(mac, 0L)));
+                    + (ranking == null ? "" : "  ·  " + activity.trafficUnit().volume(usage.getOrDefault(mac, 0L)));
             checked[i] = selected.contains(mac);
         }
         AlertDialog picker = new AlertDialog.Builder(activity)

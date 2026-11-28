@@ -42,16 +42,13 @@ import java.util.function.Consumer;
 
 public final class MainActivity extends Activity {
     private static final long LIVE_REFRESH_MS = 1000;
-    private static final long DAY = 86_400_000L;
-    private static final long[] PERIODS = {DAY, 7 * DAY, 30 * DAY, 0};
-    private static final String[] PERIOD_NAMES = {"过去 24 小时", "过去 7 天", "过去 30 天", "累计"};
     private static final String[] SORT_NAMES = {"IP 地址", "实时网速", "用量"};
 
     private final ExecutorService requests = Executors.newFixedThreadPool(4);
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = this::refreshLive;
     private final Set<String> expanded = new HashSet<>();
-    private final Map<String, History> histories = new HashMap<>();
+    private final Map<String, DeviceSpeed> deviceSpeeds = new HashMap<>();
     private final Map<String, Volume> usage = new HashMap<>();
     private final List<DeviceRow> liveRows = new ArrayList<>();
 
@@ -61,7 +58,9 @@ public final class MainActivity extends Activity {
     private ScrollView scroll;
     private TextView status;
     private TrafficChart liveChart;
-    private TextView liveRates, liveRange;
+    private LinearLayout liveRatesRow;
+    private TextPair liveRates;
+    private TextView liveRange;
     private BandixClient client;
     private JSONArray devices = new JSONArray();
     private JSONArray metrics = new JSONArray();
@@ -72,12 +71,16 @@ public final class MainActivity extends Activity {
     private boolean foreground, dark, lan, timelinePage, showDetails, policyLoading, usageLoading, usageReady, globalLoading;
     private int background, surface, ink, muted, accent, upload, grid;
     private long generation, usageStamp, policyStamp, policyRevision, globalStamp, globalRevision;
-    private int period, sort = 2;
+    private int sort = 2;
+    private UsagePeriod period = UsagePeriod.TODAY;
+    private long liveDayStart = Long.MIN_VALUE;
+    private TrafficUnit units;
+    private TimelineScale timelineScale;
     private Volume usageTotal = Volume.ZERO;
     private String settingsDraft;
 
     private record LiveData(JSONArray devices, JSONArray metrics, String metricError) {}
-    private record History(long start, long end, JSONArray rows, String error) {}
+    private record DeviceSpeed(BandixClient.SpeedSamples samples, String error) {}
     private record TextPair(TextView left, TextView right) {}
     private record UsageRow(UsageShare share, TextPair labels) {}
     private record DeviceRow(JSONObject device, TextView state, TextPair rates, UsageRow usage) {}
@@ -95,9 +98,15 @@ public final class MainActivity extends Activity {
         if (!address.isEmpty()) client = new BandixClient(address);
         lan = getPreferences(MODE_PRIVATE).getBoolean("lan", false);
         showDetails = getPreferences(MODE_PRIVATE).getBoolean("showDetails", false);
+        units = getPreferences(MODE_PRIVATE).getBoolean("bitUnits", false) ? TrafficUnit.BIT : TrafficUnit.BYTE;
+        try {
+            timelineScale = TimelineScale.parse(getPreferences(MODE_PRIVATE).getString("timelineLogBase", "5"));
+        } catch (IllegalArgumentException error) {
+            timelineScale = TimelineScale.DEFAULT;
+        }
         if (state != null) {
             timelinePage = state.getBoolean("timelinePage");
-            period = state.getInt("period");
+            period = UsagePeriod.values()[state.getInt("usagePeriod")];
             sort = state.getInt("sort", 2);
             restoreSet(state, "expanded", expanded);
         }
@@ -117,7 +126,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putBoolean("timelinePage", timelinePage);
-        state.putInt("period", period);
+        state.putInt("usagePeriod", period.ordinal());
         state.putInt("sort", sort);
         state.putStringArrayList("expanded", new ArrayList<>(expanded));
     }
@@ -135,6 +144,7 @@ public final class MainActivity extends Activity {
     @Override protected void onStop() {
         foreground = false;
         invalidateRequests();
+        deviceSpeeds.clear();
         timeline.suspend();
         super.onStop();
     }
@@ -199,6 +209,7 @@ public final class MainActivity extends Activity {
         if (timelinePage == next) return;
         timelinePage = next;
         invalidateRequests();
+        deviceSpeeds.clear();
         buildScreen();
         refreshPage();
     }
@@ -257,7 +268,7 @@ public final class MainActivity extends Activity {
         policyLoading = false;
         usageLoading = false;
         globalLoading = false;
-        histories.entrySet().removeIf(entry -> entry.getValue() == null);
+        deviceSpeeds.entrySet().removeIf(entry -> entry.getValue() == null);
     }
 
     private void refreshPage() {
@@ -265,7 +276,7 @@ public final class MainActivity extends Activity {
         if (timelinePage) timeline.prepare(client, false);
         else {
             refreshLive();
-            for (String mac : expanded) requestHistory(mac);
+            for (String mac : expanded) requestDeviceSpeed(mac);
         }
     }
 
@@ -278,7 +289,6 @@ public final class MainActivity extends Activity {
 
     private void resetTrafficSelection() {
         invalidateRequests();
-        histories.clear();
         usage.clear();
         usageTotal = Volume.ZERO;
         usageStamp = 0;
@@ -305,9 +315,12 @@ public final class MainActivity extends Activity {
             sort = index;
             renderBody(true);
         })), new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(button(PERIOD_NAMES[period], () -> choose("设备用量周期", PERIOD_NAMES, period, index -> {
-            if (period == index) return;
-            period = index;
+        row.addView(button(UsagePeriod.LABELS[period.ordinal()], () -> choose("设备用量周期",
+                UsagePeriod.LABELS, period.ordinal(), index -> {
+            UsagePeriod selected = UsagePeriod.values()[index];
+            if (period == selected) return;
+            period = selected;
+            liveDayStart = Long.MIN_VALUE;
             resetTrafficSelection();
         })), new LinearLayout.LayoutParams(0, -2, 1));
         row.addView(button(showDetails ? "收起详情" : "显示详情", () -> {
@@ -322,7 +335,7 @@ public final class MainActivity extends Activity {
         LinearLayout summary = column();
         text(summary, "全局 WAN 限速", 15, ink);
         String information = global == null ? (globalError == null ? "正在读取" : "读取失败 · " + globalError)
-                : (global.enabled() ? "已启用" : "已关闭") + " · " + GlobalLimits.rates(global)
+                : (global.enabled() ? "已启用" : "已关闭") + " · " + GlobalLimits.rates(global, units)
                 + "\n白名单 " + global.macs().size() + " 台";
         text(summary, information, 12, muted);
         policyRow.addView(summary, new LinearLayout.LayoutParams(0, -2, 1));
@@ -333,6 +346,16 @@ public final class MainActivity extends Activity {
     private void refreshLive() {
         handler.removeCallbacks(poll);
         if (!foreground || timelinePage || client == null) return;
+        long now = System.currentTimeMillis();
+        if (period == UsagePeriod.TODAY) {
+            long midnight = period.startMillis(now);
+            boolean crossedMidnight = liveDayStart != Long.MIN_VALUE && liveDayStart != midnight;
+            liveDayStart = midnight;
+            if (crossedMidnight) {
+                resetTrafficSelection();
+                return;
+            }
+        }
         long started = SystemClock.uptimeMillis();
         long ticket = generation;
         BandixClient server = client;
@@ -358,15 +381,16 @@ public final class MainActivity extends Activity {
             renderBody(true);
             handler.postDelayed(poll, 5000);
         });
-        if (period != 3 && !usageLoading && System.currentTimeMillis() - usageStamp >= 30_000L) refreshUsage(ticket);
+        if (period != UsagePeriod.CUMULATIVE && !usageLoading && now - usageStamp >= 30_000L) refreshUsage(ticket);
         if (showDetails && System.currentTimeMillis() - policyStamp >= 30_000L) refreshPolicies();
         if (!globalLoading && System.currentTimeMillis() - globalStamp >= 30_000L) refreshGlobal(ticket);
     }
 
     private void refreshUsage(long ticket) {
         usageLoading = true;
-        long end = System.currentTimeMillis();
-        long start = end - PERIODS[period];
+        long now = System.currentTimeMillis();
+        long start = period.startMillis(now);
+        long end = Math.max(now, start + 1);
         String network = network();
         BandixClient server = client;
         run(() -> server.ranking(network, start, end), ranking -> {
@@ -441,25 +465,27 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void requestHistory(String mac) {
-        if (histories.containsKey(mac) || !foreground || client == null) return;
-        histories.put(mac, null);
+    private void requestDeviceSpeed(String mac) {
+        if (deviceSpeeds.containsKey(mac) || !foreground || client == null) return;
+        deviceSpeeds.put(mac, null);
         long ticket = generation;
         BandixClient server = client;
-        String network = network();
-        long end = System.currentTimeMillis();
-        long duration = period == 3 ? 30 * DAY : PERIODS[period];
-        long start = end - duration;
-        String aggregation = duration > 7 * DAY ? "daily" : "hourly";
-        run(() -> server.history(network, mac, start, end, aggregation), result -> {
-            if (!active(ticket)) return;
-            histories.put(mac, new History(start, end, result, null));
-            if (expanded.contains(mac)) renderBody(true);
+        run(() -> server.deviceSpeedSamples(mac), result -> {
+            if (!keepDeviceSpeed(ticket, mac)) return;
+            deviceSpeeds.put(mac, new DeviceSpeed(result, null));
+            renderBody(true);
         }, error -> {
-            if (!active(ticket)) return;
-            histories.put(mac, new History(start, end, new JSONArray(), message(error)));
-            if (expanded.contains(mac)) renderBody(true);
+            if (!keepDeviceSpeed(ticket, mac)) return;
+            deviceSpeeds.put(mac, new DeviceSpeed(null, message(error)));
+            renderBody(true);
         });
+    }
+
+    private boolean keepDeviceSpeed(long ticket, String mac) {
+        if (!active(ticket)) return false;
+        if (expanded.contains(mac)) return true;
+        deviceSpeeds.remove(mac);
+        return false;
     }
 
     private boolean active(long ticket) {
@@ -477,7 +503,7 @@ public final class MainActivity extends Activity {
             LinearLayout empty = card(body);
             empty.addView(button("配置 Bandix 服务", this::showSettings));
         } else if (timelinePage) {
-            timeline.render(body, lan, dark, ink, muted, grid);
+            timeline.render(body, lan, dark, ink, muted, grid, units, timelineScale);
         } else {
             renderLive();
         }
@@ -488,8 +514,10 @@ public final class MainActivity extends Activity {
     private void renderLive() {
         LinearLayout graph = card(body);
         text(graph, network().toUpperCase(Locale.ROOT) + " 实时流量", 19, ink);
-        liveRates = text(graph, "", 20, accent);
-        liveChart = TrafficChart.live(this, new JSONArray(), lan, muted, grid, accent, upload);
+        liveRatesRow = new LinearLayout(this);
+        liveRates = addSplit(liveRatesRow, 20, accent, upload);
+        graph.addView(liveRatesRow);
+        liveChart = new TrafficChart(this, TrafficChart.LIVE_WINDOW, muted, grid, accent, upload, units);
         graph.addView(liveChart, new LinearLayout.LayoutParams(-1, dp(150)));
         liveRange = text(graph, "", 12, muted);
         updateLiveChart();
@@ -498,23 +526,24 @@ public final class MainActivity extends Activity {
         if (usageError != null) text(body, "区间用量暂不可用 · " + usageError, 13, muted);
         List<JSONObject> rows = sortedDevices();
         liveRows.clear();
-        Volume totals = period == 3 ? cumulativeTotal(rows) : usageTotal;
+        Volume totals = period == UsagePeriod.CUMULATIVE ? cumulativeTotal(rows) : usageTotal;
         for (JSONObject device : rows) renderDevice(device, totals);
     }
 
     private void updateLiveChart() {
         JSONArray latest = latest(metrics);
         if (latest == null) {
-            liveRates.setVisibility(View.GONE);
+            liveRatesRow.setVisibility(View.GONE);
             liveChart.setVisibility(View.GONE);
             setTextIfChanged(liveRange, liveError == null ? "等待实时采样" : "实时数据暂不可用 · " + liveError);
             return;
         }
-        liveRates.setVisibility(View.VISIBLE);
+        liveRatesRow.setVisibility(View.VISIBLE);
         liveChart.setVisibility(View.VISIBLE);
         int field = lan ? 3 : 5;
-        setTextIfChanged(liveRates, "↓ " + rate(latest.optLong(field)) + "    ↑ " + rate(latest.optLong(field + 1)));
-        liveChart.updateLive(metrics, lan);
+        setTextIfChanged(liveRates.left(), "↓ " + units.rate(latest.optLong(field)));
+        setTextIfChanged(liveRates.right(), "↑ " + units.rate(latest.optLong(field + 1)));
+        liveChart.updateRates(metrics, lan);
         long coverage = liveChart.liveCoverage();
         String range = coverage >= TrafficChart.LIVE_WINDOW - 5000 ? "过去 1 小时" :
                 "过去 1 小时 · 已覆盖 " + Math.round(coverage / 60_000.0) + " 分钟";
@@ -544,7 +573,7 @@ public final class MainActivity extends Activity {
             }
         }
         updateLiveChart();
-        Volume totals = period == 3 ? cumulativeTotal(rows) : null;
+        Volume totals = period == UsagePeriod.CUMULATIVE ? cumulativeTotal(rows) : null;
         for (int index = 0; index < rows.size(); index++) {
             updateDevice(liveRows.get(index), rows.get(index), totals);
         }
@@ -580,18 +609,20 @@ public final class MainActivity extends Activity {
             text(card, "MAC  " + device.optString("mac") + "   " + device.optString("conn"), 13, muted);
             if (policyError != null) text(card, "策略刷新失败 · " + policyError, 13, muted);
             if (policies != null) {
-                text(card, policies.limitSummary(mac), 13, muted);
-                text(card, policies.quotaSummary(mac), 13, muted);
+                text(card, policies.limitSummary(mac, units), 13, muted);
+                text(card, policies.quotaSummary(mac, units), 13, muted);
             } else if (policyError == null) {
                 text(card, "正在读取限速和配额", 13, muted);
             }
         }
         if (mac.isEmpty()) return;
         LinearLayout actions = new LinearLayout(this);
-        actions.addView(button(expanded.contains(mac) ? "收起曲线" : "展开曲线", () -> {
+        actions.addView(button(expanded.contains(mac) ? "收起曲线" : "展开速率", () -> {
             if (!expanded.remove(mac)) {
                 expanded.add(mac);
-                requestHistory(mac);
+                requestDeviceSpeed(mac);
+            } else if (deviceSpeeds.get(mac) != null) {
+                deviceSpeeds.remove(mac);
             }
             renderBody(true);
         }), new LinearLayout.LayoutParams(0, -2, 1));
@@ -600,7 +631,7 @@ public final class MainActivity extends Activity {
             refreshPolicies();
         }).show()), new LinearLayout.LayoutParams(0, -2, 1));
         card.addView(actions);
-        if (expanded.contains(mac)) renderHistory(card, mac);
+        if (expanded.contains(mac)) renderDeviceSpeed(card, mac);
     }
 
     private void updateDevice(DeviceRow row, JSONObject device, Volume totals) {
@@ -611,8 +642,8 @@ public final class MainActivity extends Activity {
         setTextIfChanged(row.state(), online ? "● 在线" : "○ 离线");
         int stateColor = online ? accent : muted;
         if (row.state().getCurrentTextColor() != stateColor) row.state().setTextColor(stateColor);
-        setTextIfChanged(row.rates().left(), "↓ " + rate(device.optLong(prefix + "rx_r")));
-        setTextIfChanged(row.rates().right(), "↑ " + rate(device.optLong(prefix + "tx_r")));
+        setTextIfChanged(row.rates().left(), "↓ " + units.rate(device.optLong(prefix + "rx_r")));
+        setTextIfChanged(row.rates().right(), "↑ " + units.rate(device.optLong(prefix + "tx_r")));
         if (totals != null) updateUsage(row.usage(), deviceUsage(device), totals);
     }
 
@@ -632,13 +663,13 @@ public final class MainActivity extends Activity {
     private void updateUsage(UsageRow row, Volume volume, Volume totals) {
         String down = "↓ —", up = "↑ —";
         double download = 0, uploadShare = 0;
-        if (period == 3 || usageReady) {
+        if (period == UsagePeriod.CUMULATIVE || usageReady) {
             download = totals.down() > 0 ? (double) volume.down() / totals.down() : 0;
             uploadShare = totals.up() > 0 ? (double) volume.up() / totals.up() : 0;
             NumberFormat percent = NumberFormat.getPercentInstance();
             percent.setMaximumFractionDigits(1);
-            down = "↓ " + bytes(volume.down()) + "  " + percent.format(download);
-            up = "↑ " + bytes(volume.up()) + "  " + percent.format(uploadShare);
+            down = "↓ " + units.volume(volume.down()) + "  " + percent.format(download);
+            up = "↑ " + units.volume(volume.up()) + "  " + percent.format(uploadShare);
         }
         row.share().setFractions(download, uploadShare);
         setTextIfChanged(row.labels().left(), down);
@@ -660,27 +691,31 @@ public final class MainActivity extends Activity {
         return new UsageRow(share, values);
     }
 
-    private void renderHistory(LinearLayout card, String mac) {
-        text(card, (period == 3 ? "过去 30 天" : PERIOD_NAMES[period]) + "历史用量", 14, ink);
-        History history = histories.get(mac);
-        if (history == null) {
-            text(card, "正在读取历史用量", 13, muted);
-        } else if (history.error() != null) {
-            text(card, history.error(), 13, muted);
-            card.addView(button("重试", () -> {
-                histories.remove(mac);
-                requestHistory(mac);
-                renderBody(true);
-            }));
-        } else {
-            card.addView(TrafficChart.history(this, history.rows(), lan, history.start(), history.end(),
-                    muted, grid, accent, upload), new LinearLayout.LayoutParams(-1, dp(135)));
-            card.addView(button("更新历史", () -> {
-                histories.remove(mac);
-                requestHistory(mac);
-                renderBody(true);
-            }));
+    private void renderDeviceSpeed(LinearLayout card, String mac) {
+        DeviceSpeed speed = deviceSpeeds.get(mac);
+        if (speed == null) {
+            text(card, "正在读取设备速率", 13, muted);
+            return;
         }
+        if (speed.error() != null) {
+            text(card, "设备速率读取失败 · " + speed.error(), 13, muted);
+        } else {
+            long seconds = speed.samples().retentionSeconds();
+            long maxSeconds = TrafficChart.LIVE_WINDOW / 1000;
+            seconds = seconds > 0 ? Math.min(seconds, maxSeconds) : maxSeconds;
+            String range = seconds == maxSeconds ? "1 小时"
+                    : seconds % 60 == 0 ? (seconds / 60) + " 分钟" : seconds + " 秒";
+            text(card, "过去 " + range + "速率 · " + network().toUpperCase(Locale.ROOT), 14, ink);
+            TrafficChart chart = new TrafficChart(this, seconds * 1000, muted, grid, accent, upload, units);
+            chart.updateRates(speed.samples().rows(), lan);
+            card.addView(chart, new LinearLayout.LayoutParams(-1, dp(135)));
+            text(card, "绿色下载 / 蓝色上传", 12, muted);
+        }
+        card.addView(button(speed.error() == null ? "刷新速率" : "重试", () -> {
+            deviceSpeeds.remove(mac);
+            requestDeviceSpeed(mac);
+            renderBody(true);
+        }));
     }
 
     private void showSettings() {
@@ -699,6 +734,18 @@ public final class MainActivity extends Activity {
         theme.setText("深色模式");
         theme.setChecked(dark);
         form.addView(theme);
+        Button unitsButton = button(unitLabel(), () -> {});
+        unitsButton.setOnClickListener(view -> choose("统计单位", new String[]{"字节（B）", "比特（bit）"},
+                units == TrafficUnit.BYTE ? 0 : 1, index -> {
+            units = index == 0 ? TrafficUnit.BYTE : TrafficUnit.BIT;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("bitUnits", units == TrafficUnit.BIT).apply();
+            unitsButton.setText(unitLabel());
+            renderBody(true);
+        }));
+        form.addView(unitsButton);
+        Button scaleButton = button(scaleLabel(), () -> {});
+        scaleButton.setOnClickListener(view -> editTimelineScale(scaleButton));
+        form.addView(scaleButton);
         TextView feedback = text(form, "", 13, muted);
         AlertDialog dialog = dialog("设置", form).setNegativeButton("关闭", null)
                 .setPositiveButton("验证并保存", null).show();
@@ -728,6 +775,7 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();
                 if (different) {
                     expanded.clear();
+                    deviceSpeeds.clear();
                     policies = null;
                     policyStamp = 0;
                     global = null;
@@ -748,6 +796,43 @@ public final class MainActivity extends Activity {
                 theme.setEnabled(true);
             });
         });
+    }
+
+    private String unitLabel() {
+        return "统计单位 · " + (units == TrafficUnit.BYTE ? "字节" : "比特");
+    }
+
+    private String scaleLabel() {
+        return "时间线对数底数 · " + java.math.BigDecimal.valueOf(timelineScale.base()).stripTrailingZeros().toPlainString();
+    }
+
+    private void editTimelineScale(Button scaleButton) {
+        LinearLayout form = form();
+        EditText base = input("大于 1 的数字");
+        base.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        base.setText(Double.toString(timelineScale.base()));
+        form.addView(base);
+        detail(form, "底数越大，低用量时段的条形越长。默认值为 5。");
+        AlertDialog editor = dialog("时间线对数底数", form).setNegativeButton("取消", null)
+                .setPositiveButton("保存", null).show();
+        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            TimelineScale updated;
+            try {
+                updated = TimelineScale.parse(base.getText().toString());
+            } catch (IllegalArgumentException error) {
+                base.setError("请输入大于 1 的有限数字");
+                return;
+            }
+            timelineScale = updated;
+            getPreferences(MODE_PRIVATE).edit().putString("timelineLogBase", Double.toString(updated.base())).apply();
+            scaleButton.setText(scaleLabel());
+            editor.dismiss();
+            renderBody(true);
+        });
+    }
+
+    TrafficUnit trafficUnit() {
+        return units;
     }
 
     private void fillGateway(EditText address) {
@@ -772,7 +857,7 @@ public final class MainActivity extends Activity {
 
     private Volume deviceUsage(JSONObject device) {
         String prefix = lan ? "l_" : "w_";
-        return period == 3 ? new Volume(device.optLong(prefix + "rx_b"), device.optLong(prefix + "tx_b"))
+        return period == UsagePeriod.CUMULATIVE ? new Volume(device.optLong(prefix + "rx_b"), device.optLong(prefix + "tx_b"))
                 : usage.getOrDefault(mac(device), Volume.ZERO);
     }
 
@@ -830,23 +915,6 @@ public final class MainActivity extends Activity {
         String name = device.optString("host");
         if (name.isEmpty()) name = device.optString("ip4");
         return name.isEmpty() ? device.optString("mac") : name;
-    }
-
-    static String rate(long value) {
-        return bytes(value) + "/s";
-    }
-
-    static String bytes(long value) {
-        String[] units = {"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"};
-        double size = value;
-        int unit = 0;
-        while (size >= 1024 && unit < units.length - 1) {
-            size /= 1024;
-            unit++;
-        }
-        NumberFormat format = NumberFormat.getNumberInstance();
-        format.setMaximumFractionDigits(unit == 0 ? 0 : 1);
-        return format.format(size) + " " + units[unit];
     }
 
     @FunctionalInterface interface Request<T> { T execute() throws Exception; }

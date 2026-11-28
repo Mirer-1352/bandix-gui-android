@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 
 final class TimelineBars extends View {
+    private static final int[] GRID_MULTIPLIERS = {1, 2, 5};
     private static final DateTimeFormatter SHORT_DATE = DateTimeFormatter.ofPattern("MM-dd");
     private static final DateTimeFormatter HOUR_ONLY = DateTimeFormatter.ofPattern("HH'时'");
     private static final DateTimeFormatter HOUR_MINUTE = DateTimeFormatter.ofPattern("HH:mm");
@@ -31,6 +32,8 @@ final class TimelineBars extends View {
     private final long start, end, first, step;
     private final boolean lan, upload;
     private final int muted, grid, edge, axisHeight, rowHeight, rowCount;
+    private final TrafficUnit units;
+    private final TimelineScale scale;
     private final Map<Long, Double> totals = new HashMap<>();
     private final double peak;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -40,7 +43,7 @@ final class TimelineBars extends View {
     private int clickedRow;
 
     TimelineBars(MainActivity activity, List<TrafficTimeline.Series> series, long start, long end, long step,
-                 boolean lan, boolean upload, boolean dark, int muted, int grid) {
+                 boolean lan, boolean upload, boolean dark, int muted, int grid, TrafficUnit units, TimelineScale scale) {
         super(activity);
         this.activity = activity;
         this.series = series;
@@ -51,6 +54,8 @@ final class TimelineBars extends View {
         this.upload = upload;
         this.muted = muted;
         this.grid = grid;
+        this.units = units;
+        this.scale = scale;
         this.edge = dark ? 0xff1c292c : 0xffffffff;
         first = TimelineHistory.floor(start, step);
         paint.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
@@ -63,7 +68,7 @@ final class TimelineBars extends View {
             for (var entry : item.buckets().entrySet()) {
                 long time = entry.getKey();
                 long bytes = entry.getValue().bytes(lan, upload);
-                if (time >= first && time < visibleEnd && bytes > 0) {
+                if (time >= first && time < visibleEnd && TimelineScale.includes(bytes)) {
                     maximum = Math.max(maximum, totals.merge(time, (double) bytes, Double::sum));
                 }
             }
@@ -134,12 +139,13 @@ final class TimelineBars extends View {
 
             if (total > 0) {
                 float x = left;
+                float width = (right - left) * (float) scale.position(total, peak);
                 double cumulative = 0;
                 for (TrafficTimeline.Series item : series) {
                     long volume = item.bytes(start, lan, upload);
-                    if (volume <= 0) continue;
+                    if (!TimelineScale.includes(volume)) continue;
                     cumulative += volume;
-                    float next = left + (float) ((right - left) * cumulative / peak);
+                    float next = left + (float) (width * cumulative / total);
                     paint.setColor(item.color());
                     canvas.drawRect(x, top, next, bottom, paint);
                     if (x > left && next - x >= 2) {
@@ -154,25 +160,25 @@ final class TimelineBars extends View {
 
     private void drawGrid(Canvas canvas, float left, float right, int begin, int finish) {
         float width = right - left;
-        float labelSpace = Math.max(paint.measureText(MainActivity.bytes((long) peak)),
-                paint.measureText("000.0 GiB")) + activity.dp(10);
-        int divisions = Math.max(1, Math.min(8, (int) (width / labelSpace) - 1));
-        double interval = peak > 0 ? Math.min(peak, gridInterval(peak, divisions)) : 1;
+        String zero = units.volume(0);
+        String highest = units.volume(peak);
         float bottom = axisHeight + finish * rowHeight;
         paint.setStrokeWidth(Math.max(1, getResources().getDisplayMetrics().density));
-        paint.setColor(grid);
-        canvas.drawLine(right, Math.max(axisHeight, clip.top), right, bottom, paint);
-        for (int index = 0; index <= divisions; index++) {
-            double value = interval * index;
-            if (value > peak) break;
-            float x = peak > 0 ? left + (float) (width * value / peak) : left;
-            paint.setColor(grid);
-            canvas.drawLine(x, Math.max(axisHeight, clip.top), x, bottom, paint);
-            paint.setColor(muted);
-            String label = MainActivity.bytes(Math.round(value));
-            paint.setTextAlign(index == 0 ? Paint.Align.LEFT :
-                    x + paint.measureText(label) / 2 > right ? Paint.Align.RIGHT : Paint.Align.CENTER);
-            canvas.drawText(label, x, axisHeight - activity.dp(7), paint);
+        drawTick(canvas, left, bottom, zero, Paint.Align.LEFT);
+        drawTick(canvas, right, bottom, peak > 0 ? highest : "", Paint.Align.RIGHT);
+        float previousEdge = left + paint.measureText(zero) + activity.dp(6);
+        float finalEdge = right - paint.measureText(highest) - activity.dp(6);
+        for (double decade = TimelineScale.BYTES_PER_MIB; decade < peak; decade *= 10) {
+            for (int multiplier : GRID_MULTIPLIERS) {
+                double value = decade * multiplier;
+                if (value >= peak) break;
+                float x = left + (float) (width * scale.position(value, peak));
+                String label = units.volume(value);
+                float half = paint.measureText(label) / 2;
+                if (x - half < previousEdge || x + half > finalEdge) continue;
+                drawTick(canvas, x, bottom, label, Paint.Align.CENTER);
+                previousEdge = x + half + activity.dp(6);
+            }
         }
         paint.setColor(grid);
         for (int row = begin; row <= finish; row++) {
@@ -181,15 +187,12 @@ final class TimelineBars extends View {
         }
     }
 
-    private static double gridInterval(double maximum, int divisions) {
-        if (maximum <= 1) return 1;
-        double unit = 1;
-        while (maximum >= unit * 1024) unit *= 1024;
-        double rough = maximum / unit / divisions;
-        double magnitude = Math.pow(10, Math.floor(Math.log10(rough)));
-        double normalized = rough / magnitude;
-        double preferred = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10;
-        return Math.max(1, Math.ceil(preferred * magnitude * unit));
+    private void drawTick(Canvas canvas, float x, float bottom, String label, Paint.Align alignment) {
+        paint.setColor(grid);
+        canvas.drawLine(x, Math.max(axisHeight, clip.top), x, bottom, paint);
+        paint.setColor(muted);
+        paint.setTextAlign(alignment);
+        canvas.drawText(label, x, axisHeight - activity.dp(7), paint);
     }
 
     private void drawRowTime(Canvas canvas, long time, int row, float center) {
@@ -222,13 +225,15 @@ final class TimelineBars extends View {
         DateTimeFormatter range = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
         activity.detail(lines, range.format(Instant.ofEpochMilli(Math.max(time, start))) + " – "
                 + range.format(Instant.ofEpochMilli(Math.min(time + step, end))));
-        activity.detail(lines, "合计 " + MainActivity.bytes((long) total) + (upload ? " 上传" : " 下载"));
+        activity.detail(lines, "合计 " + units.volume(total) + (upload ? " 上传" : " 下载"));
+        if (total == 0) activity.detail(lines, "该时段没有达到 1 MiB 的设备用量");
         NumberFormat percent = NumberFormat.getPercentInstance();
         percent.setMaximumFractionDigits(1);
         for (TrafficTimeline.Series item : series) {
             long bytes = item.bytes(time, lan, upload);
+            if (!item.missing() && !TimelineScale.includes(bytes)) continue;
             String detail = item.missing() ? "读取失败" :
-                    MainActivity.bytes(bytes) + " · " + percent.format(total == 0 ? 0 : bytes / total);
+                    units.volume(bytes) + " · " + percent.format(bytes / total);
             activity.detail(lines, item.name() + "  " + detail);
         }
         activity.dialog("时段明细", lines).setPositiveButton("关闭", null).show();

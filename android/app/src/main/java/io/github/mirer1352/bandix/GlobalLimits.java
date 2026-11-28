@@ -28,12 +28,12 @@ final class GlobalLimits {
         this.devices = devices;
     }
 
-    static String rates(BandixClient.GlobalPolicy policy) {
-        return "↓ " + displayRate(policy.down()) + "  ↑ " + displayRate(policy.up());
+    static String rates(BandixClient.GlobalPolicy policy, TrafficUnit units) {
+        return "↓ " + displayRate(policy.down(), units) + "  ↑ " + displayRate(policy.up(), units);
     }
 
-    private static String displayRate(long value) {
-        return value == 0 ? "不限速" : MainActivity.rate(value);
+    private static String displayRate(long value, TrafficUnit units) {
+        return value == 0 ? "不限速" : units.rate(value);
     }
 
     void show() {
@@ -57,7 +57,7 @@ final class GlobalLimits {
         if (!dialog.isShowing()) return;
         policy = updated;
         form.removeAllViews();
-        activity.detail(form, (policy.enabled() ? "已启用" : "已关闭") + "   " + rates(policy));
+        activity.detail(form, (policy.enabled() ? "已启用" : "已关闭") + "   " + rates(policy, activity.trafficUnit()));
         form.addView(activity.button(policy.enabled() ? "关闭全局限速" : "启用全局限速",
                 () -> apply(() -> server.setGlobalEnabled(!policy.enabled()))));
         form.addView(activity.button("设置默认上下行限速", this::editRates));

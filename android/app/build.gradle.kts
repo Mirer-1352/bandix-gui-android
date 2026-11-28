@@ -8,8 +8,8 @@ android {
         applicationId = "io.github.mirer1352.bandix"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.0"
+        versionCode = 9
+        versionName = "1.0.1"
     }
     buildFeatures {
         buildConfig = true

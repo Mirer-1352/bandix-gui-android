@@ -38,20 +38,20 @@ final class DevicePolicies {
             return null;
         }
 
-        String limitSummary(String mac) {
+        String limitSummary(String mac, TrafficUnit units) {
             List<JSONObject> rules = rules(mac);
             if (rules.isEmpty()) return "WAN 限速 · 无分时规则";
             List<String> descriptions = new ArrayList<>();
-            for (JSONObject rule : rules) descriptions.add(scheduleLabel(rule));
+            for (JSONObject rule : rules) descriptions.add(scheduleLabel(rule, units));
             return "WAN 限速（" + rules.size() + " 条）\n" + String.join("\n", descriptions);
         }
 
-        String quotaSummary(String mac) {
+        String quotaSummary(String mac, TrafficUnit units) {
             JSONObject quota = quota(mac);
             if (quota == null) return "WAN 配额 · 未设置";
-            if (!"directional".equals(quota.optString("mode"))) return quotaStatus("WAN 合计配额", quota);
-            return quotaStatus("WAN 下载配额", quota.optJSONObject("download")) + "\n"
-                    + quotaStatus("WAN 上传配额", quota.optJSONObject("upload"));
+            if (!"directional".equals(quota.optString("mode"))) return quotaStatus("WAN 合计配额", quota, units);
+            return quotaStatus("WAN 下载配额", quota.optJSONObject("download"), units) + "\n"
+                    + quotaStatus("WAN 上传配额", quota.optJSONObject("upload"), units);
         }
     }
 
@@ -111,12 +111,12 @@ final class DevicePolicies {
         List<JSONObject> rules = state.rules(mac);
         if (rules.isEmpty()) activity.detail(content, "暂无规则");
         for (JSONObject rule : rules) {
-            activity.detail(content, scheduleLabel(rule));
+            activity.detail(content, scheduleLabel(rule, activity.trafficUnit()));
             content.addView(activity.button("删除这条限速规则", () -> confirm("删除这条限速规则？", () ->
                     server.deleteLimit(rule.getString("id")))));
         }
         content.addView(activity.button("添加限速规则", this::addSchedule));
-        activity.detail(content, state.quotaSummary(mac));
+        activity.detail(content, state.quotaSummary(mac, activity.trafficUnit()));
         JSONObject quota = state.quota(mac);
         content.addView(activity.button("配置配额", () -> chooseQuota(state, quota)));
         if (quota != null) content.addView(activity.button("删除配额", () -> confirm("删除该设备的流量配额？", () ->
@@ -154,7 +154,7 @@ final class DevicePolicies {
         content.addView(shortcut);
     }
 
-    private static String scheduleLabel(JSONObject rule) {
+    private static String scheduleLabel(JSONObject rule, TrafficUnit units) {
         JSONObject slot = rule.optJSONObject("time_slot");
         String timing = "";
         if (slot != null) {
@@ -169,22 +169,22 @@ final class DevicePolicies {
             timing = (days.size() == DAYS.length ? "每天" : String.join("、", days))
                     + "  " + slot.optString("start") + "–" + slot.optString("end") + "\n";
         }
-        return timing + "↓ " + limitLabel(rule.optLong("wan_rx_rate_limit"))
-                + "  ↑ " + limitLabel(rule.optLong("wan_tx_rate_limit"));
+        return timing + "↓ " + limitLabel(rule.optLong("wan_rx_rate_limit"), units)
+                + "  ↑ " + limitLabel(rule.optLong("wan_tx_rate_limit"), units);
     }
 
-    private static String limitLabel(long value) {
-        return value == 0 ? "不限速" : MainActivity.rate(value);
+    private static String limitLabel(long value, TrafficUnit units) {
+        return value == 0 ? "不限速" : units.rate(value);
     }
 
-    private static String quotaStatus(String title, JSONObject status) {
+    private static String quotaStatus(String title, JSONObject status, TrafficUnit units) {
         if (status == null) return title + " · 未设置";
         List<String> active = new ArrayList<>();
         for (int i = 0; i < PERIOD_KEYS.length; i++) {
             String key = PERIOD_KEYS[i];
             long limit = status.optLong(key + "_bytes");
-            if (limit > 0) active.add(PERIOD_NAMES[i] + " " + MainActivity.bytes(status.optLong(key + "_used_bytes"))
-                    + " / " + MainActivity.bytes(limit));
+            if (limit > 0) active.add(PERIOD_NAMES[i] + " " + units.volume(status.optLong(key + "_used_bytes"))
+                    + " / " + units.volume(limit));
         }
         return title + (status.optBoolean("blocked") ? " · 已超限" : "")
                 + (active.isEmpty() ? " · 不限额" : "\n" + String.join(" · ", active));

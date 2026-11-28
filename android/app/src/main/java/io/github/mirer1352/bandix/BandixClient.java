@@ -48,6 +48,17 @@ final class BandixClient {
         return data("/api/traffic/devices").getJSONArray("d");
     }
 
+    record SpeedSamples(JSONArray rows, long retentionSeconds) {}
+
+    SpeedSamples deviceSpeedSamples(String mac) throws Exception {
+        if (!validMac(mac)) throw new IllegalArgumentException("设备 MAC 地址格式无效");
+        JSONObject result = data("/api/traffic/metrics?mac=" + mac);
+        if (!mac.equalsIgnoreCase(result.optString("mac", mac))) {
+            throw new IOException("Bandix 返回了其他设备的速率采样");
+        }
+        return new SpeedSamples(result.getJSONArray("metrics"), result.optLong("retention_seconds"));
+    }
+
     JSONObject data(String path) throws Exception {
         Object data = get(path);
         if (data instanceof JSONObject) return (JSONObject) data;
